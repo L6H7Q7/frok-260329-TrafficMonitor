@@ -1,4 +1,8 @@
 name: Release CI
+
+permissions:
+  contents: write
+
 on:
   push:
     tags: ['v*']
@@ -107,3 +111,50 @@ jobs:
       with:
         name: arm64EC_${{ steps.current-time.outputs.formattedTime }}_pdb
         path: Bin/ARM64EC/Release (lite)/*.pdb
+
+  # ===== 本机自用：x64 完整版（含温度监控），编完自动发布到 Releases =====
+  x64_full_build:
+    runs-on: windows-latest
+
+    steps:
+    - uses: actions/checkout@v3
+
+    - name: Add msbuild to PATH
+      uses: microsoft/setup-msbuild@v2
+
+    - name: Run msbuild (full x64)
+      run: msbuild TrafficMonitor.sln -p:configuration="Release" -p:platform=x64 -p:platformToolset=v143
+
+    - name: List build output
+      run: |
+        if (Test-Path "Bin\x64\Release") { Get-ChildItem "Bin\x64\Release" | Select-Object Name,Length | Format-Table -AutoSize }
+        else { Write-Error "输出目录不存在，编译失败" }
+
+    - name: Stage package
+      run: |
+        New-Item -ItemType Directory -Force -Path "pkg\TrafficMonitor" | Out-Null
+        Get-ChildItem "Bin\x64\Release\*" -Include *.exe,*.dll -File | Copy-Item -Destination "pkg\TrafficMonitor" -Force
+        Copy-Item "TrafficMonitor\language" "pkg\TrafficMonitor\language" -Recurse -Force
+        Get-ChildItem "pkg\TrafficMonitor" -Recurse | Select-Object FullName,Length | Format-Table -AutoSize
+
+    - name: Make zip
+      run: Compress-Archive -Path "pkg\TrafficMonitor\*" -DestinationPath "TrafficMonitor_lq_x64_full.zip" -Force
+
+    - name: Upload artifact
+      uses: actions/upload-artifact@v4
+      with:
+        name: x64_full_TrafficMonitor
+        path: pkg/TrafficMonitor/**
+
+    - name: Publish release
+      uses: softprops/action-gh-release@v2
+      with:
+        files: TrafficMonitor_lq_x64_full.zip
+        name: "${{ github.ref_name }} · LQ 自行改版（x64 完整版）"
+        body: |
+          基于上游 zhongyang219/TrafficMonitor 的自行改版，x64 完整版（含 CPU/GPU 温度监控）。
+
+          改动：移除「自动检查更新」相关代码与界面项，新增右键菜单「重启程序」。
+        prerelease: true
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
