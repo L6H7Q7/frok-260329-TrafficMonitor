@@ -214,8 +214,9 @@ jobs:
     - name: Publish release
       uses: softprops/action-gh-release@v2
       with:
+        tag_name: lq-x64-full
         files: TrafficMonitor_lq_x64_full.zip
-        name: "${{ github.ref_name }} · LQ 自行改版（x64 完整版）"
+        name: "LQ 自行改版 · x64 完整版"
         body: |
           基于上游 zhongyang219/TrafficMonitor 的自行改版，x64 完整版（含 CPU/GPU 温度监控）。
 
