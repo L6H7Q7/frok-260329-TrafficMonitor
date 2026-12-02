@@ -123,8 +123,53 @@ jobs:
     - name: Add msbuild to PATH
       uses: microsoft/setup-msbuild@v2
 
+    - name: Init report file
+      shell: pwsh
+      run: '"（尚无报告）" | Set-Content build_report.md -Encoding utf8'
+
     - name: Run msbuild (full x64)
-      run: msbuild TrafficMonitor.sln -p:configuration="Release" -p:platform=x64 -p:platformToolset=v143
+      shell: pwsh
+      run: |
+        $envInfo = @()
+        $envInfo += "OS: " + (Get-CimInstance Win32_OperatingSystem).Caption
+        $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+        if (Test-Path $vswhere) {
+          $vsPath = & $vswhere -latest -products * -property installationPath
+          $envInfo += "VS: $vsPath"
+          $envInfo += "MFC 目录: " + ((Get-ChildItem "$vsPath\VC\Tools\MSVC\*\atlmfc" -ErrorAction SilentlyContinue | ForEach-Object FullName) -join "; ")
+          $envInfo += "MSVC 版本: " + ((Get-ChildItem "$vsPath\VC\Tools\MSVC" -ErrorAction SilentlyContinue | ForEach-Object Name) -join "; ")
+        } else {
+          $envInfo += "找不到 vswhere"
+        }
+        $envInfo += "Windows SDK: " + ((Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\Include" -ErrorAction SilentlyContinue | ForEach-Object Name) -join "; ")
+        $envInfo += "msbuild 位置: " + (Get-Command msbuild -ErrorAction SilentlyContinue).Source
+        $envInfo | ForEach-Object { Write-Host $_ }
+
+        $out = & msbuild TrafficMonitor.sln -p:configuration="Release" -p:platform=x64 -p:platformToolset=v143 2>&1
+        $code = $LASTEXITCODE
+        $out | Set-Content build.log -Encoding utf8
+        Write-Host "msbuild 退出码: $code"
+
+        if ($code -ne 0) {
+          $tail = ($out | Select-Object -Last 150) -join [Environment]::NewLine
+          $fence = '```'
+          $nl = [Environment]::NewLine
+          $report = ($envInfo -join $nl) + $nl + $nl + "===== MSBUILD 输出（末尾 150 行，退出码 $code）=====" + $nl + $fence + $nl + $tail + $nl + $fence
+          $report | Set-Content build_report.md -Encoding utf8
+          throw "msbuild 失败，退出码 $code"
+        }
+
+    - name: Publish failure report
+      if: failure()
+      uses: softprops/action-gh-release@v2
+      continue-on-error: true
+      with:
+        tag_name: ci-debug
+        name: "CI 诊断报告"
+        body_path: build_report.md
+        prerelease: true
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
     - name: List build output
       run: |
