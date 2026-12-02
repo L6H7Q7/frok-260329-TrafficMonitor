@@ -130,33 +130,52 @@ jobs:
     - name: Run msbuild (full x64)
       shell: pwsh
       run: |
+        $nl = [Environment]::NewLine
         $envInfo = @()
         $envInfo += "OS: " + (Get-CimInstance Win32_OperatingSystem).Caption
         $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-        if (Test-Path $vswhere) {
-          $vsPath = & $vswhere -latest -products * -property installationPath
-          $envInfo += "VS: $vsPath"
-          $envInfo += "MFC 目录: " + ((Get-ChildItem "$vsPath\VC\Tools\MSVC\*\atlmfc" -ErrorAction SilentlyContinue | ForEach-Object FullName) -join "; ")
-          $envInfo += "MSVC 版本: " + ((Get-ChildItem "$vsPath\VC\Tools\MSVC" -ErrorAction SilentlyContinue | ForEach-Object Name) -join "; ")
-        } else {
-          $envInfo += "找不到 vswhere"
-        }
+        $vsPath = & $vswhere -latest -products * -property installationPath
+        $envInfo += "VS: $vsPath"
         $envInfo += "Windows SDK: " + ((Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\Include" -ErrorAction SilentlyContinue | ForEach-Object Name) -join "; ")
-        $envInfo += "msbuild 位置: " + (Get-Command msbuild -ErrorAction SilentlyContinue).Source
+
+        # 找出真正装了 MFC 的 MSVC 版本，映射到对应工具集名称
+        $candidates = New-Object System.Collections.ArrayList
+        foreach ($d in (Get-ChildItem "$vsPath\VC\Tools\MSVC" -Directory -ErrorAction SilentlyContinue | Sort-Object Name -Descending)) {
+          $parts = $d.Name.Split('.')
+          $ts = ''
+          if ($parts.Count -ge 2) {
+            $maj = [int]$parts[0]; $min = [int]$parts[1]
+            if ($maj -eq 14) {
+              if ($min -ge 50) { $ts = 'v145' } elseif ($min -ge 30) { $ts = 'v143' } elseif ($min -ge 20) { $ts = 'v142' } elseif ($min -ge 10) { $ts = 'v141' }
+            }
+          }
+          $hasMfc = ((Test-Path (Join-Path $d.FullName 'atlmfc\include\afxres.h')) -and (Test-Path (Join-Path $d.FullName 'atlmfc\lib\x64')))
+          $envInfo += "MSVC $($d.Name): toolset=$ts, MFC完整=$hasMfc"
+          if ($hasMfc -and $ts) { [void]$candidates.Add($ts) }
+        }
+        if ($candidates.Count -eq 0) { [void]$candidates.Add('v143') }
+        $envInfo += "待尝试工具集: " + ($candidates -join ', ')
         $envInfo | ForEach-Object { Write-Host $_ }
 
-        $out = & msbuild TrafficMonitor.sln -p:configuration="Release" -p:platform=x64 -p:platformToolset=v143 2>&1
-        $code = $LASTEXITCODE
-        $out | Set-Content build.log -Encoding utf8
-        Write-Host "msbuild 退出码: $code"
+        $ok = $false
+        foreach ($ts in $candidates) {
+          Write-Host "===== 尝试工具集 $ts ====="
+          $mbArgs = @('TrafficMonitor.sln', '-nologo', '-p:configuration=Release', '-p:platform=x64', "-p:platformToolset=$ts")
+          $out = & msbuild @mbArgs 2>&1
+          $code = $LASTEXITCODE
+          $out | Set-Content "build_$ts.log" -Encoding utf8
+          Write-Host "退出码: $code"
+          if ($code -eq 0) { Write-Host "编译成功，使用工具集 $ts"; $ok = $true; break }
+        }
 
-        if ($code -ne 0) {
-          $tail = ($out | Select-Object -Last 150) -join [Environment]::NewLine
+        if (-not $ok) {
           $fence = '```'
-          $nl = [Environment]::NewLine
-          $report = ($envInfo -join $nl) + $nl + $nl + "===== MSBUILD 输出（末尾 150 行，退出码 $code）=====" + $nl + $fence + $nl + $tail + $nl + $fence
+          $report = ($envInfo -join $nl) + $nl + $nl + "所有候选工具集均失败。"
+          foreach ($f in (Get-ChildItem 'build_*.log' -ErrorAction SilentlyContinue)) {
+            $report += $nl + $nl + "===== $($f.Name) 末尾 80 行 =====" + $nl + $fence + $nl + ((Get-Content $f.FullName -Tail 80) -join $nl) + $nl + $fence
+          }
           $report | Set-Content build_report.md -Encoding utf8
-          throw "msbuild 失败，退出码 $code"
+          throw "编译失败，已尝试: $($candidates -join ', ')"
         }
 
     - name: Publish failure report
